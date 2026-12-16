@@ -1,0 +1,10 @@
+node_modules
+dist
+.vercel
+*.local
+.env*
+# research data stays out of the public repo
+samples/
+*.zip
+*.raw
+public/_test/
