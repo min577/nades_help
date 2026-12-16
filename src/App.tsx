@@ -6,8 +6,8 @@ import type { Measurement } from './core/measure';
 import Viewer, { COLORS, Tool } from './components/Viewer';
 import Histogram from './components/Histogram';
 import {
-  Calibration, Filters, ImageEntry, StatMode, download, fmt, measurementRows, nmPerPx, passes, summarize,
-  summaryRows, toCsv, widthsOf,
+  Calibration, Filters, ImageEntry, METHOD_LABEL, StatMode, WidthMethod, download, endpointsOf, fmt, measurementRows,
+  nmPerPx, passes, shapeOf, summarize, summaryRows, toCsv, widthPxOf, widthsOf,
 } from './stats';
 
 const IMG_RE = /\.(jpe?g|png|tiff?|bmp|webp)$/i;
@@ -55,6 +55,8 @@ export default function App() {
   const [tool, setTool] = useState<Tool>('select');
   const [params, setParams] = useState<AnalyzeParams>(defaultParams);
   const [filters, setFilters] = useState<Filters>({ minNm: 0, maxNm: 100, minContrast: 0 });
+  const [method, setMethod] = useState<WidthMethod>('model');
+  const statOpts = useMemo(() => ({ filters, method }), [filters, method]);
   const [defaultBarNm, setDefaultBarNm] = useState(500);
   const [statMode, setStatMode] = useState<StatMode>('point');
   const [statScope, setStatScope] = useState<'image' | 'group' | 'all'>('image');
@@ -150,7 +152,7 @@ export default function App() {
           const base = manual.reduce((a, m) => Math.max(a, m.id), 0);
           const auto = r.measurements.map((m, k) => ({ ...m, id: base + k + 1 }));
           undo.current.set(id, [...(undo.current.get(id) ?? []), i.measurements]);
-          return { ...i, status: 'done', progress: null, measurements: [...manual, ...auto], paths: r.paths, analysisMs: r.ms };
+          return { ...i, status: 'done', progress: null, measurements: [...manual, ...auto], paths: r.paths, analysisMs: r.ms, model: r.model };
         }),
       );
     } catch (e) {
@@ -176,7 +178,9 @@ export default function App() {
     const r = await client.click(id, x, y).catch(() => null);
     if (!r) { flash('이 위치에서 섬유 경계를 찾지 못했습니다. 섬유 중앙을 클릭하거나 직선 측정을 쓰세요'); return; }
     const cur = imagesRef.current.find((i) => i.id === id)!;
-    const m: Measurement = { id: nextId(cur), source: 'click', segment: -1, ...r };
+    const { tL, tR, ...rest } = r;
+    void tL; void tR;
+    const m: Measurement = { id: nextId(cur), source: 'click', segment: -1, ...rest };
     setMeasurements(id, (ms) => [...ms, m]);
     setSelectedId(m.id);
   };
@@ -187,7 +191,7 @@ export default function App() {
     if (len < 1) return;
     const m: Measurement = {
       id: nextId(active), source: 'line', segment: -1, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2,
-      x0, y0, x1, y1, widthPx: len, contrast: 0,
+      x0, y0, x1, y1, widthPx: len, contrast: 0, nx: (x1 - x0) / len, ny: (y1 - y0) / len,
     };
     setMeasurements(active.id, (ms) => [...ms, m]);
     setSelectedId(m.id);
@@ -250,7 +254,7 @@ export default function App() {
     if (statScope === 'group') return images.filter((i) => i.group === active.group);
     return [active];
   }, [images, active, statScope]);
-  const values = useMemo(() => scopeImages.flatMap((i) => widthsOf(i, filters, statMode)), [scopeImages, filters, statMode]);
+  const values = useMemo(() => scopeImages.flatMap((i) => widthsOf(i, statOpts, statMode)), [scopeImages, statOpts, statMode]);
   const summary = useMemo(() => summarize(values), [values]);
   const groups = useMemo(() => {
     const g = new Map<string, ImageEntry[]>();
@@ -262,21 +266,23 @@ export default function App() {
   const k = active ? nmPerPx(active.calib) : NaN;
   const counts = useMemo(() => {
     if (!active) return null;
-    const c = { auto: 0, click: 0, line: 0, filtered: 0 };
+    const c = { auto: 0, click: 0, line: 0, filtered: 0, fitFail: 0 };
+    const shape = shapeOf(active);
     for (const m of active.measurements) {
-      if (isFinite(k) && !passes(m, k, filters)) c.filtered++;
+      if (widthPxOf(m, method, shape) === undefined) c.fitFail++;
+      else if (isFinite(k) && !passes(m, k, filters, method, shape)) c.filtered++;
       else c[m.source]++;
     }
     return c;
-  }, [active, k, filters]);
+  }, [active, k, filters, method]);
 
   // ---------- export ----------
   const stamp = () => new Date().toISOString().slice(0, 16).replace(/[-:T]/g, '');
   const exportMeasurements = (all: boolean) =>
     download(`fiber_widths_${all ? 'all' : active?.name.replace(/\.[^.]+$/, '')}_${stamp()}.csv`,
-      toCsv(measurementRows(all ? images : active ? [active] : [], filters)), 'text/csv;charset=utf-8');
+      toCsv(measurementRows(all ? images : active ? [active] : [], statOpts)), 'text/csv;charset=utf-8');
   const exportSummary = () =>
-    download(`fiber_summary_${stamp()}.csv`, toCsv(summaryRows(images, filters, statMode)), 'text/csv;charset=utf-8');
+    download(`fiber_summary_${stamp()}.csv`, toCsv(summaryRows(images, statOpts, statMode)), 'text/csv;charset=utf-8');
   const exportOverlay = async () => {
     if (!active?.bitmap) return;
     flash('오버레이 이미지를 만드는 중…');
@@ -284,10 +290,12 @@ export default function App() {
     const ctx = c.getContext('2d')!;
     ctx.drawImage(active.bitmap, 0, 0);
     ctx.lineWidth = Math.max(2, active.w / 1600);
+    const shape = shapeOf(active);
     for (const m of active.measurements) {
-      if (isFinite(k) && !passes(m, k, filters)) continue;
+      if (isFinite(k) && !passes(m, k, filters, method, shape)) continue;
+      const [a, b, c2, d] = endpointsOf(m, widthPxOf(m, method, shape));
       ctx.strokeStyle = COLORS[m.source];
-      ctx.beginPath(); ctx.moveTo(m.x0, m.y0); ctx.lineTo(m.x1, m.y1); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(a, b); ctx.lineTo(c2, d); ctx.stroke();
     }
     const blob = await c.convertToBlob({ type: 'image/png' });
     download(`overlay_${active.name.replace(/\.[^.]+$/, '')}.png`, blob, 'image/png');
@@ -309,7 +317,7 @@ export default function App() {
           <span className="logo" />
           <div>
             <h1>TEM 섬유 굵기 자동 측정</h1>
-            <p>릿지 검출 + 수직 단면 FWHM · 모든 처리는 브라우저 안에서 (이미지는 서버로 전송되지 않음)</p>
+            <p>릿지 검출 + 단면 모델 피팅 · 모든 처리는 브라우저 안에서 (이미지는 서버로 전송되지 않음)</p>
           </div>
         </div>
         <button className="ghost" onClick={() => setShowHelp(true)}>사용법</button>
@@ -329,7 +337,7 @@ export default function App() {
                 <div className="group-name">{g}</div>
                 {list.map((i) => {
                   const kk = nmPerPx(i.calib);
-                  const s = summarize(widthsOf(i, filters, statMode));
+                  const s = summarize(widthsOf(i, statOpts, statMode));
                   return (
                     <div key={i.id} className={'img-item' + (i.id === activeId ? ' active' : '')} onClick={() => { setActiveId(i.id); setSelectedId(null); }}>
                       <div className="img-name" title={i.name}>{i.name}</div>
@@ -388,6 +396,8 @@ export default function App() {
           </div>
           <p className="note">재분석해도 수동 측정(클릭·직선)은 유지됩니다.</p>
         </section>
+
+        {active?.model && <ModelInfo img={active} />}
       </aside>
 
       <main>
@@ -405,7 +415,7 @@ export default function App() {
         <div className="tool-hint">{TOOLS.find((t) => t.key === tool)?.hint} · 휠: 확대/축소 · 오른쪽 드래그: 이동</div>
         {active && active.bitmap ? (
           <Viewer
-            img={active} filters={filters} tool={tool} showPaths={showPaths} showMeasurements={showMeas} selectedId={selectedId}
+            img={active} filters={filters} method={method} tool={tool} showPaths={showPaths} showMeasurements={showMeas} selectedId={selectedId}
             onSelect={setSelectedId} onClickMeasure={onClickMeasure} onLineMeasure={onLineMeasure} onEraseRect={onEraseRect} onCalibLine={onCalibLine}
           />
         ) : (
@@ -424,6 +434,7 @@ export default function App() {
             <span><i style={{ background: COLORS.click }} />클릭 {counts.click}</span>
             <span><i style={{ background: COLORS.line }} />직선 {counts.line}</span>
             <span><i style={{ background: COLORS.filtered }} />필터 제외 {counts.filtered}</span>
+            {counts.fitFail > 0 && <span className="muted" title="이 방식으로는 단면 모델이 수렴하지 않은 측정 (통계에서 제외)">피팅 실패 {counts.fitFail}</span>}
             {active.analysisMs && <span className="muted">분석 {(active.analysisMs / 1000).toFixed(1)}초</span>}
           </div>
         )}
@@ -432,6 +443,12 @@ export default function App() {
       <aside className="right">
         <section>
           <h2>결과</h2>
+          <div className="row">
+            <label>폭 계산</label>
+            <select value={method} onChange={(e) => setMethod(e.target.value as WidthMethod)}>
+              {(Object.keys(METHOD_LABEL) as WidthMethod[]).map((m) => <option key={m} value={m}>{METHOD_LABEL[m]}</option>)}
+            </select>
+          </div>
           <div className="seg">
             {(['image', 'group', 'all'] as const).map((s) => (
               <button key={s} className={statScope === s ? 'on' : ''} onClick={() => setStatScope(s)}>
@@ -482,8 +499,20 @@ export default function App() {
         {selected && (
           <section className="selected">
             <h2>선택한 측정 #{selected.id}</h2>
-            <div className="sel-num">{isFinite(k) ? `${(selected.widthPx * k).toFixed(2)} nm` : '–'}</div>
-            <div className="muted">{selected.widthPx.toFixed(2)} px · {selected.source === 'auto' ? '자동' : selected.source === 'click' ? '클릭' : '직선'}{selected.source !== 'line' && ` · 대비 ${selected.contrast.toFixed(1)}`}</div>
+            {(() => {
+              const w = widthPxOf(selected, method, shapeOf(active!));
+              return <div className="sel-num">{isFinite(k) && w !== undefined ? `${(w * k).toFixed(2)} nm` : '피팅 실패'}</div>;
+            })()}
+            <div className="muted">{selected.source === 'auto' ? '자동' : selected.source === 'click' ? '클릭' : '직선'}{selected.source !== 'line' && ` · 대비 ${selected.contrast.toFixed(1)}`}</div>
+            {selected.source !== 'line' && isFinite(k) && (
+              <table className="stats sel-table">
+                <tbody>
+                  <tr><td>FWHM</td><td>{(selected.widthPx * k).toFixed(2)} nm</td></tr>
+                  <tr><td>원통 모델</td><td>{selected.cylPx !== undefined ? `${(selected.cylPx * k).toFixed(2)} nm` : '실패'}</td></tr>
+                  <tr><td>리본 모델</td><td>{selected.ribPx !== undefined ? `${(selected.ribPx * k).toFixed(2)} nm` : '실패'}</td></tr>
+                </tbody>
+              </table>
+            )}
             <button className="danger small" onClick={deleteSelected}>삭제 (Delete)</button>
           </section>
         )}
@@ -515,6 +544,28 @@ function Slider(p: { label: string; hint: string; min: number; max: number; step
   );
 }
 
+function ModelInfo({ img }: { img: ImageEntry }) {
+  const m = img.model!;
+  const weak = m.estimated && Math.abs(m.ratio - 1) < 0.02;
+  return (
+    <section>
+      <h2>단면 모델 (현재 이미지)</h2>
+      {m.estimated ? (
+        <>
+          <div className="model-line">
+            선택: <b>{m.shape === 'cylinder' ? '원통형' : '리본형'}</b>
+            <span className="muted"> · 잔차비 {m.ratio.toFixed(3)} · 굵은 섬유 {m.n}개 기준</span>
+          </div>
+          <div className="model-line muted">번짐 σ: 원통 {m.sigma.cylinder.toFixed(2)} px · 리본 {m.sigma.ribbon.toFixed(2)} px</div>
+          {weak && <p className="note warn">두 모양의 차이가 2% 미만이라 판별이 약합니다. 원통/리본 값을 함께 보고, 가능하면 ImageJ 측정과 비교해 정하세요.</p>}
+        </>
+      ) : (
+        <p className="note warn">굵은 섬유(FWHM ≥ 10 px)가 {m.n}개뿐이라 번짐·모양을 추정하지 못했습니다. 기본값(원통, σ {m.sigma.cylinder} px)을 씁니다.</p>
+      )}
+    </section>
+  );
+}
+
 function Help({ onClose }: { onClose: () => void }) {
   return (
     <div className="modal" onClick={onClose}>
@@ -528,7 +579,12 @@ function Help({ onClose }: { onClose: () => void }) {
           <li><b>결과</b>: 오른쪽에서 평균±SD, 분포를 보고 CSV로 내보냅니다. "섬유별 중앙값"은 긴 섬유가 통계를 독점하지 않도록 섬유 구간마다 하나의 값만 씁니다.</li>
         </ol>
         <h3>측정 원리</h3>
-        <p>ImageJ에서 사람이 섬유를 가로질러 선을 긋고 길이를 재는 작업을 자동화한 것입니다. 사람마다 경계를 다르게 잡는 문제를 줄이려고, 섬유 단면에서 가장 어두운 지점과 양쪽 배경 밝기의 <b>중간 밝기가 되는 두 지점 사이 거리(FWHM)</b>를 0.25 px 단위로 보간해 폭으로 씁니다.</p>
+        <p>ImageJ에서 사람이 섬유를 가로질러 선을 긋는 작업을 자동화했습니다. 섬유에 수직인 밝기 단면을 읽은 뒤 두 가지 방식으로 폭을 계산합니다.</p>
+        <ul>
+          <li><b>모델 피팅 (기본)</b>: 단면을 "섬유 두께 모양 × 현미경 번짐"으로 맞춰 실제 지름을 추정합니다. 원통형·리본형 두 모양을 모두 맞춰 보고, 굵은 섬유들에서 잔차가 더 작은 쪽을 이미지별로 자동 선택합니다. 번짐 σ도 이미지마다 추정합니다.</li>
+          <li><b>FWHM</b>: 가장 어두운 지점과 배경의 중간 밝기가 되는 두 점 사이 거리입니다. 원통형 섬유에서는 약 15% 작게, 번짐과 비슷한 굵기(약 5 px 이하)에서는 크게 나옵니다.</li>
+        </ul>
+        <p className="muted">합성 이미지 검증: 모양이 맞는 모델은 폭 6 px 이상에서 오차 ±4% 이내. 번짐보다 가는 섬유(약 4 px 이하)는 어느 방법으로도 정확히 잴 수 없습니다.</p>
         <p className="muted">단축키: V 선택 · C 클릭 측정 · L 직선 · E 영역 삭제 · S 스케일 · Delete 삭제 · Ctrl+Z 되돌리기</p>
         <button className="primary" onClick={onClose}>닫기</button>
       </div>

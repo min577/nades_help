@@ -15,9 +15,16 @@ export interface Measurement {
   y0: number;
   x1: number;
   y1: number;
+  /** FWHM width (or drawn length for line measurements) */
   widthPx: number;
   /** profile depth (grey levels); 0 for manual line measurements */
   contrast: number;
+  /** unit normal across the fibre */
+  nx: number;
+  ny: number;
+  /** model-fit diameters (px); undefined if the fit failed or was not run */
+  cylPx?: number;
+  ribPx?: number;
 }
 
 const STEP = 0.25;
@@ -31,6 +38,11 @@ export interface ProfileResult {
   y1: number;
   cx: number;
   cy: number;
+  nx: number;
+  ny: number;
+  /** shoulder positions along the normal, relative to (cx, cy) */
+  tL: number;
+  tR: number;
 }
 
 /**
@@ -107,6 +119,10 @@ export function measureProfile(
     y1: ys0 + rf * STEP * ny,
     cx: xs0 + mid * nx,
     cy: ys0 + mid * ny,
+    nx,
+    ny,
+    tL: (iL - (lf + rf) / 2) * STEP,
+    tR: (iR - (lf + rf) / 2) * STEP,
   };
 }
 

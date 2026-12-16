@@ -1,5 +1,6 @@
 import type { AnalyzeParams } from './core/analyze';
 import type { ProfileResult } from './core/measure';
+type Clicked = ProfileResult & { cylPx?: number; ribPx?: number };
 import type { Req, Res } from './protocol';
 
 type Loaded = Extract<Res, { type: 'loaded' }>;
@@ -55,7 +56,7 @@ export class AnalysisClient {
     );
   }
 
-  async click(id: string, x: number, y: number): Promise<ProfileResult | null> {
+  async click(id: string, x: number, y: number): Promise<Clicked | null> {
     const r = await this.call<Extract<Res, { type: 'clicked' }>>('clicked:' + id, { type: 'click', id, x, y });
     return r.result;
   }

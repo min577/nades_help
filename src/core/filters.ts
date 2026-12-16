@@ -162,7 +162,13 @@ export function percentile(arr: Float32Array, p: number, stride = 1): number {
 }
 
 /** Bilinear sample (caller guarantees 0 <= x < w-1, 0 <= y < h-1). */
-export function bilinear(img: Gray, x: number, y: number): number {
+export interface Raster {
+  w: number;
+  h: number;
+  data: ArrayLike<number>;
+}
+
+export function bilinear(img: Raster, x: number, y: number): number {
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
   const fx = x - x0;

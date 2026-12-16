@@ -166,3 +166,7 @@ table.stats td:nth-child(odd) { color: var(--text-secondary); }
 .modal-body h2 { font-size: 16px; color: var(--text-primary); }
 .modal-body h3 { font-size: 14px; margin: 16px 0 4px; }
 .modal-body li { margin-bottom: 6px; }
+
+.model-line { font-size: 12px; margin-bottom: 4px; }
+.sel-table { margin-top: 6px; }
+.modal-body ul { padding-left: 20px; }

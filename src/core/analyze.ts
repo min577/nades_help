@@ -2,7 +2,9 @@
 
 import { Gray, boxGaussian, downsample, gaussian, percentile, ridgeResponse } from './filters';
 import { removeSmall, thin, tracePaths } from './skeleton';
-import { Measurement, measureProfile } from './measure';
+import { Measurement, ProfileResult, measureProfile } from './measure';
+import { ModelEstimate, ProfileTables, estimateModel, fitAt } from './fit';
+import type { Raster } from './filters';
 
 export interface AnalyzeParams {
   /** detection threshold in units of the image noise level (lower = more sensitive) */
@@ -35,6 +37,16 @@ export interface AnalyzeResult {
   /** detected centre-lines (full-res px), for display */
   paths: Array<Array<[number, number]>>;
   noise: number;
+  /** imaging blur and cross-section shape used by the model fits */
+  model: ModelEstimate;
+}
+
+/** Run both model fits for one FWHM measurement. */
+export function fitBoth(img: Raster, cyl: ProfileTables, rib: ProfileTables, r: ProfileResult): { cylPx?: number; ribPx?: number } {
+  const r0 = r.widthPx / 2;
+  const a = fitAt(cyl, img, r.cx, r.cy, r.nx, r.ny, r.tL, r.tR, 0, r0);
+  const b = fitAt(rib, img, r.cx, r.cy, r.nx, r.ny, r.tL, r.tR, 0, r0);
+  return { cylPx: a?.diameterPx, ribPx: b?.diameterPx };
 }
 
 export function analyze(img: Gray, sm: Gray, params: AnalyzeParams, progress?: (stage: string, f: number) => void): AnalyzeResult {
@@ -65,6 +77,7 @@ export function analyze(img: Gray, sm: Gray, params: AnalyzeParams, progress?: (
   progress?.('폭 측정', 0.65);
   const step = Math.max(1, Math.round(params.spacingPx / DS));
   const measurements: Measurement[] = [];
+  const raw: ProfileResult[] = [];
   const fullPaths: Array<Array<[number, number]>> = [];
   let id = 1;
   const off = DS / 2 - 0.5;
@@ -81,10 +94,23 @@ export function analyze(img: Gray, sm: Gray, params: AnalyzeParams, progress?: (
         minContrast: params.minContrast,
       });
       if (r && r.widthPx > 2 && r.widthPx < params.maxWidthPx) {
-        measurements.push({ id: id++, source: 'auto', segment: si, ...r });
+        const { tL, tR, ...rest } = r;
+        raw.push(r);
+        measurements.push({ id: id++, source: 'auto', segment: si, ...rest });
       }
     }
   });
+  progress?.('번짐·단면 모양 추정', 0.8);
+  const byContrast = raw.map((r, i) => ({ r, i })).sort((a, b) => b.r.contrast - a.r.contrast);
+  // spread candidates over the image: take every k-th of the high-contrast half
+  const top = byContrast.slice(0, Math.max(40, byContrast.length >> 1));
+  const stride = Math.max(1, Math.floor(top.length / 200));
+  const cands = top.filter((_, k) => k % stride === 0).map(({ r }) => ({ ...r, fwhmPx: r.widthPx }));
+  const model = estimateModel(img, cands);
+  progress?.('모델 피팅', 0.88);
+  const cyl = new ProfileTables(model.sigma.cylinder, 'cylinder');
+  const rib = new ProfileTables(model.sigma.ribbon, 'ribbon');
+  raw.forEach((r, i) => Object.assign(measurements[i], fitBoth(img, cyl, rib, r)));
   progress?.('완료', 1);
-  return { measurements, paths: fullPaths, noise };
+  return { measurements, paths: fullPaths, noise, model };
 }

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Measurement } from '../core/measure';
-import { Filters, ImageEntry, nmPerPx, passes } from '../stats';
+import { Filters, ImageEntry, WidthMethod, endpointsOf, nmPerPx, passes, shapeOf, widthPxOf } from '../stats';
 
 export type Tool = 'select' | 'click' | 'line' | 'erase' | 'calib';
 
 interface Props {
   img: ImageEntry;
   filters: Filters;
+  method: WidthMethod;
   tool: Tool;
   showPaths: boolean;
   showMeasurements: boolean;
@@ -29,11 +30,11 @@ export const COLORS = {
   selected: '#ffffff',
 };
 
-function distToSeg(px: number, py: number, m: Measurement) {
-  const vx = m.x1 - m.x0, vy = m.y1 - m.y0;
+function distToSeg(px: number, py: number, [x0, y0, x1, y1]: [number, number, number, number]) {
+  const vx = x1 - x0, vy = y1 - y0;
   const L = vx * vx + vy * vy || 1e-9;
-  const t = Math.max(0, Math.min(1, ((px - m.x0) * vx + (py - m.y0) * vy) / L));
-  return Math.hypot(px - (m.x0 + t * vx), py - (m.y0 + t * vy));
+  const t = Math.max(0, Math.min(1, ((px - x0) * vx + (py - y0) * vy) / L));
+  return Math.hypot(px - (x0 + t * vx), py - (y0 + t * vy));
 }
 
 export default function Viewer(p: Props) {
@@ -92,32 +93,36 @@ export default function Viewer(p: Props) {
       }
       ctx.stroke();
     }
+    const shape = shapeOf(p.img);
+    const ends = (m: Measurement) => endpointsOf(m, widthPxOf(m, p.method, shape));
     if (p.showMeasurements) {
       const k = nmPerPx(p.img.calib);
       const lw = Math.max(1.2, Math.min(3, s * 2));
       const groups: Record<string, Measurement[]> = { filtered: [], auto: [], click: [], line: [] };
       for (const m of p.img.measurements) {
         if (m.id === p.selectedId) continue;
-        groups[isFinite(k) && !passes(m, k, p.filters) ? 'filtered' : m.source].push(m);
+        groups[isFinite(k) && !passes(m, k, p.filters, p.method, shape) ? 'filtered' : m.source].push(m);
       }
       for (const key of ['filtered', 'auto', 'click', 'line'] as const) {
         ctx.strokeStyle = COLORS[key];
         ctx.lineWidth = key === 'auto' || key === 'filtered' ? lw : lw + 0.8;
         ctx.beginPath();
         for (const m of groups[key]) {
-          ctx.moveTo(X(m.x0), Y(m.y0));
-          ctx.lineTo(X(m.x1), Y(m.y1));
+          const [a, b, c, d] = ends(m);
+          ctx.moveTo(X(a), Y(b));
+          ctx.lineTo(X(c), Y(d));
         }
         ctx.stroke();
       }
       const sel = p.img.measurements.find((m) => m.id === p.selectedId);
       if (sel) {
+        const [a, b, c, d] = ends(sel);
         ctx.strokeStyle = '#000';
         ctx.lineWidth = lw + 4;
-        ctx.beginPath(); ctx.moveTo(X(sel.x0), Y(sel.y0)); ctx.lineTo(X(sel.x1), Y(sel.y1)); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(X(a), Y(b)); ctx.lineTo(X(c), Y(d)); ctx.stroke();
         ctx.strokeStyle = COLORS.selected;
         ctx.lineWidth = lw + 1.5;
-        ctx.beginPath(); ctx.moveTo(X(sel.x0), Y(sel.y0)); ctx.lineTo(X(sel.x1), Y(sel.y1)); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(X(a), Y(b)); ctx.lineTo(X(c), Y(d)); ctx.stroke();
       }
     }
     if (draft) {
@@ -136,7 +141,7 @@ export default function Viewer(p: Props) {
       }
       ctx.setLineDash([]);
     }
-  }, [p.img, p.filters, p.showPaths, p.showMeasurements, p.selectedId, p.tool, view, size, draft]);
+  }, [p.img, p.filters, p.method, p.showPaths, p.showMeasurements, p.selectedId, p.tool, view, size, draft]);
 
   // ---- interaction ----
   const onWheel = (e: React.WheelEvent) => {
@@ -193,8 +198,9 @@ export default function Viewer(p: Props) {
     }
     // select nearest
     let best: Measurement | null = null, bd = 10 / view.s;
+    const shape = shapeOf(p.img);
     for (const m of p.img.measurements) {
-      const dd = distToSeg(x, y, m);
+      const dd = distToSeg(x, y, endpointsOf(m, widthPxOf(m, p.method, shape)));
       if (dd < bd) { bd = dd; best = m; }
     }
     p.onSelect(best ? best.id : null);

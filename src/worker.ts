@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import * as UTIF from 'utif';
-import { analyze } from './core/analyze';
+import { analyze, fitBoth } from './core/analyze';
+import { DEFAULT_SIGMA, ModelEstimate, ProfileTables } from './core/fit';
 import { Gray, gaussian } from './core/filters';
 import { measureAtPoint } from './core/measure';
 import { detectScaleBar } from './core/scalebar';
@@ -11,6 +12,14 @@ declare const self: DedicatedWorkerGlobalScope;
 // Grey images are kept as 8-bit to limit memory; the smoothed float image is cached for the active one only.
 const grays = new Map<string, { w: number; h: number; data: Uint8Array }>();
 let smCache: { id: string; sm: Gray } | null = null;
+// per-image blur/shape estimate from the last analysis, used for click measurements
+const models = new Map<string, { model: ModelEstimate; cyl: ProfileTables; rib: ProfileTables }>();
+function tablesFor(id: string) {
+  const m = models.get(id);
+  if (m) return m;
+  const d = { cyl: new ProfileTables(DEFAULT_SIGMA, 'cylinder'), rib: new ProfileTables(DEFAULT_SIGMA, 'ribbon') };
+  return d;
+}
 
 const post = (m: Res, transfer: Transferable[] = []) => self.postMessage(m, transfer);
 
@@ -82,12 +91,21 @@ self.onmessage = async (ev: MessageEvent<Req>) => {
       post({ type: 'progress', id: m.id, stage: '전처리', f: 0.02 });
       const sm = getSmooth(m.id);
       const res = analyze(toFloat(g), sm, m.params, (stage, f) => post({ type: 'progress', id: m.id, stage, f }));
-      post({ type: 'analyzed', id: m.id, measurements: res.measurements, paths: res.paths, ms: performance.now() - t0 });
+      models.set(m.id, {
+        model: res.model,
+        cyl: new ProfileTables(res.model.sigma.cylinder, 'cylinder'),
+        rib: new ProfileTables(res.model.sigma.ribbon, 'ribbon'),
+      });
+      post({ type: 'analyzed', id: m.id, measurements: res.measurements, paths: res.paths, model: res.model, ms: performance.now() - t0 });
     } else if (m.type === 'click') {
       const sm = getSmooth(m.id);
-      post({ type: 'clicked', id: m.id, result: measureAtPoint(sm, m.x, m.y) });
+      const r = measureAtPoint(sm, m.x, m.y);
+      const g = grays.get(m.id)!;
+      const t = tablesFor(m.id);
+      post({ type: 'clicked', id: m.id, result: r ? { ...r, ...fitBoth(g, t.cyl, t.rib, r) } : null });
     } else if (m.type === 'unload') {
       grays.delete(m.id);
+      models.delete(m.id);
       if (smCache?.id === m.id) smCache = null;
     }
   } catch (e) {

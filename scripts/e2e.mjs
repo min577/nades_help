@@ -13,11 +13,16 @@ await page.waitForFunction(() => !document.body.innerText.includes('불러오는
 await page.screenshot({ path: out + '/s1_loaded.png' });
 let t = Date.now();
 await page.getByText('전체 분석').click();
-await page.waitForFunction(() => document.querySelectorAll('.img-meta').length === 2 && [...document.querySelectorAll('.img-meta')].every((e) => e.textContent.includes('n=')), null, { timeout: 120000 });
+await page.waitForFunction(() => document.querySelectorAll('.img-meta').length === 2 && [...document.querySelectorAll('.img-meta')].every((e) => e.textContent.includes('n=')), null, { timeout: 240000 });
 console.log('batch analysis ms', Date.now() - t);
 console.log([...await page.locator('.img-meta').allInnerTexts()].join(' | '));
 console.log('calib:', await page.locator('.calib-info').innerText());
-console.log('hero:', await page.locator('.hero').innerText());
+console.log('hero (model):', await page.locator('.hero').innerText());
+console.log('model panel:', await page.locator('section', { hasText: '단면 모델' }).innerText());
+for (const v of ['fwhm', 'cylinder', 'ribbon', 'model']) {
+  await page.locator('aside.right select').first().selectOption(v);
+  console.log(`hero (${v}):`, (await page.locator('.hero').innerText()).replace(/\n/g, ' '));
+}
 await page.screenshot({ path: out + '/s2_analyzed.png' });
 // zoom in on the center with wheel
 const c = page.locator('.viewer canvas');
